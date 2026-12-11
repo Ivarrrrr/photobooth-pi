@@ -1,0 +1,49 @@
+[Unit]
+Description=Fotoboks (photobooth) photo carousel - second Pi
+After=local-fs.target systemd-user-sessions.service getty@tty1.service network-online.target
+Wants=network-online.target
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+# Run as a normal, unprivileged user (not root) that is in the 'video' and
+# 'render' groups so it can draw via KMS/DRM. No 'input' or 'i2c' needed
+# here - this Pi has no mouse or Sense HAT, it's screen-only.
+User=carousel
+Group=carousel
+
+# Only stdin needs to stay on the tty - stdout/stderr go to the journal so
+# `journalctl -u photobooth-carousel -f` actually shows this app's prints.
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+
+Environment=SDL_VIDEODRIVER=kmsdrm
+Environment=SDL_AUDIODRIVER=dummy
+# Without this, SDL's internal "blit this Surface to the kmsdrm window"
+# path defaults to legacy fixed-function desktop OpenGL calls (glMatrixMode,
+# glEnableClientState, etc.) - but the Pi's vc4 Mesa driver only implements
+# OpenGL ES, which has no fixed-function pipeline at all. Every one of those
+# calls then fails silently (Mesa just logs a GL_INVALID_OPERATION/
+# GL_INVALID_ENUM warning, no crash), so the screen stays solid black except
+# for the mouse cursor (handled by a separate, unaffected code path) -
+# nothing ever actually gets drawn. Forcing the GLES2 renderer fixes it.
+Environment=SDL_RENDER_DRIVER=opengles2
+# See the matching comment in photobooth.service - without this, Python
+# block-buffers output going to the journal, so logs show up in delayed
+# bursts instead of live.
+Environment=PYTHONUNBUFFERED=1
+
+# IP address of the capture Pi over the direct Ethernet link (see the
+# README's "Two-Pi setup" section) - change this if you used a different
+# address when setting up the static IPs.
+ExecStart=/usr/bin/python3 /opt/photobooth-carousel/carousel.py --host 10.10.10.1 --port 8765
+
+WorkingDirectory=/opt/photobooth-carousel
+
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

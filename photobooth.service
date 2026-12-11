@@ -1,0 +1,67 @@
+[Unit]
+Description=Fotoboks (photobooth) kiosk
+# Start after the console is ready to log in, but we don't actually need a
+# login shell - we draw straight to the framebuffer.
+After=local-fs.target systemd-user-sessions.service getty@tty1.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+# Run as a normal, unprivileged user (not root) that is in the 'video',
+# 'render' and 'input' groups so it can draw via KMS/DRM and read the
+# Bluetooth mouse/shutter-remote's raw input events.
+User=photobooth
+Group=photobooth
+
+# tty1 is where this takes over the console (so no login/getty fights it
+# for the screen). Only stdin needs to stay on the tty - stdout/stderr go
+# to the journal instead, so `journalctl -u photobooth -f` actually shows
+# this app's own print() output (nothing meaningful is ever written to the
+# tty's text layer anyway - all real visuals go through pygame/DRM directly).
+TTYPath=/dev/tty1
+StandardInput=tty
+StandardOutput=journal
+StandardError=journal
+
+# kmsdrm = draws directly via the kernel's KMS/DRM display path, no
+# X11/Wayland needed. This is the modern replacement for the old "fbcon"
+# SDL driver name, which no longer exists in current SDL2 builds (if your
+# pygame/SDL reports "video system not initialized" with fbcon, this is
+# why). The trigger (Bluetooth mouse) is read directly via evdev in
+# trigger.py, not through SDL, so this works regardless of SDL's own mouse
+# support either way.
+Environment=SDL_VIDEODRIVER=kmsdrm
+Environment=SDL_AUDIODRIVER=dummy
+# Forces SDL to blit via OpenGL ES 2 rather than legacy fixed-function
+# desktop OpenGL when presenting to the kmsdrm window - the Pi's vc4 Mesa
+# driver only implements GLES, so without this, SDL can silently fail to
+# draw anything at all (screen stays black except the mouse cursor, no
+# crash, no error - just Mesa GL_INVALID_OPERATION/GL_INVALID_ENUM warnings
+# in the log if you run it manually with LIBGL_DEBUG=verbose). Hit this
+# exactly on Pi 2's carousel; adding it here too on Pi 1 defensively, even
+# though this Pi happens to work without it on the current image.
+Environment=SDL_RENDER_DRIVER=opengles2
+# Without this, Python block-buffers stdout/stderr when they're not a real
+# terminal (true here - they go to the journal) instead of flushing each
+# line immediately, so `journalctl -u photobooth -f` would only show output
+# in delayed bursts (e.g. whenever the process restarts) rather than live.
+Environment=PYTHONUNBUFFERED=1
+
+# Where photos are saved on the Pi's local disk (never uploaded anywhere).
+Environment=PHOTOBOOTH_PHOTOS_DIR=/opt/photobooth/photos
+# Change this if the webcam shows up as something other than /dev/video0
+# (check with `v4l2-ctl --list-devices`).
+Environment=PHOTOBOOTH_CAMERA_INDEX=0
+# Pushes each captured photo to a second "carousel" Pi, if one's connected
+# (see photo_link.py and the README's "Two-Pi setup"). Harmless to leave on
+# even with no second Pi - set to "0" to disable entirely.
+Environment=PHOTOBOOTH_PHOTO_LINK_ENABLED=1
+
+WorkingDirectory=/opt/photobooth
+ExecStart=/usr/bin/python3 /opt/photobooth/main.py
+
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target
